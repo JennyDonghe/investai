@@ -3,16 +3,26 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from typing import List, Dict
 from uuid import uuid4
-
+from fastapi import FastAPI
 from services.data_service import get_stock_data, get_news
-from services.analysis_service import analyze_sentiment
-from services.ai_service import generate_summary
-
-from services.mongo_service import save_query
+from services.analysis_service import analyze_sentiment, generate_ai_summary
+from services.ai_service import ask_ai_with_memory, extract_ticker_with_ai
 
 
 
-app = FastAPI(title="Example API")
+from services.mongo_service import save_message, get_conversation
+
+
+
+app = FastAPI()
+
+def get_last_ticker_from_history(history):
+    for msg in reversed(history):
+        content = msg.get("content", "")
+        if isinstance(content, str) and content.startswith("ticker:"):
+            return content.split(":", 1)[1].strip().split()[0]
+    return None
+
 
 @app.get("/")
 def read_frontend():
@@ -66,37 +76,88 @@ class QueryRequest(BaseModel):
 
 @app.post("/query")
 def handle_query(req: QueryRequest):
-    query = req.query.strip()
+    user_id = "default_user"
+    user_message = req.query.strip()
 
-    # Extract ticker (simplest version: last word)
-    ticker = query.split()[-1].upper()
+    save_message(user_id, "user", user_message)
 
-    # Fetch stock + news
+    history = get_conversation(user_id)
+
+    # 识别 ticker
+    ticker = extract_ticker_with_ai(user_message)
+
+    # 如果没识别到 ticker → 从记忆里取
+    if not ticker:
+        ticker = get_last_ticker_from_history(history)
+
+    if not ticker:
+        reply = "I couldn't determine which stock you're referring to."
+        save_message(user_id, "assistant", reply)
+        return {"response": reply}
+
+    # 获取真实市场数据
     stock = get_stock_data(ticker)
     news = get_news(ticker)
-
-    if stock is None:
-        return {"error": f"Invalid ticker: {ticker}"}
-
-    # Analyze sentiment
     sentiment = analyze_sentiment(news)
 
-    # AI response
-    summary = generate_summary(ticker, stock, sentiment, news)
+    if stock is None:
+        reply = f"The ticker '{ticker}' seems invalid."
+        save_message(user_id, "assistant", reply)
+        return {"response": reply}
 
-    save_query(query, {
-    "stock": stock,
-    "sentiment": sentiment,
-    "news": news,
-    "summary": summary
-   })
+    # 判定是不是首次询问
+    # 判定是不是首次询问
+    previous_tickers = []
+    for msg in history:
+        content = msg.get("content", "")
+        if isinstance(content, str) and content.startswith("ticker:"):
+            previous_tickers.append(content.split(":", 1)[1].strip().split()[0])
 
+    first_time_asking = ticker not in previous_tickers
+
+
+
+    # 第一次问 → 用 summary 模板
+    if first_time_asking:
+        save_message(user_id, "assistant", f"ticker: {ticker}")
+        summary = generate_ai_summary(ticker, stock, sentiment, news)
+        
+        save_message(user_id, "assistant", summary)
+        return {"response": summary}
+
+    # ✨ 后续提问 → 使用深度聊天模式
+
+    news_text = "\n".join([
+        f"- {n.get('title')} : {n.get('description')}"
+        for n in news
+    ])
+
+    data_message = (
+        f"ticker: {ticker}\n"
+        f"latest_price: {stock['latest_price']}\n"
+        f"month_change: {stock['month_change']}\n"
+        f"sentiment: {sentiment['score']}\n"
+        f"news_count: {len(news)}\n"
+        f"news:\n{news_text}"
+    )
+
+    save_message(user_id, "assistant", data_message)
+
+    full_history = get_conversation(user_id)
+
+    # AI 生成回复（安全模式）
+    try:
+        reply = ask_ai_with_memory(user_id, user_message, full_history)
+    except Exception as e:
+        reply = f"AI Error: {e}"
+
+    save_message(user_id, "assistant", reply)
 
     return {
+        "response": reply,
         "ticker": ticker,
         "stock": stock,
         "sentiment": sentiment,
         "news_count": len(news),
-        "response": summary,
         "articles": news
     }
