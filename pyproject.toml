@@ -1,0 +1,14 @@
+[project]
+name = "restapi"
+version = "0.1.0"
+description = "FastAPI backend for InvestAI conversational stock research demo"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.127.0",
+    "pydantic>=2.12.5",
+    "pymongo>=4.15.5",
+    "python-dotenv>=1.2.1",
+    "requests>=2.32.5",
+    "uvicorn>=0.40.0",
+]

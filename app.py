@@ -11,10 +11,18 @@ from services.ai_service import ask_ai_with_memory, extract_ticker_with_ai
 
 
 from services.mongo_service import save_message, get_conversation
+from fastapi.staticfiles import StaticFiles
 
 
 
 app = FastAPI()
+
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return FileResponse("static/favicon.ico")
+
 
 def get_last_ticker_from_history(history):
     for msg in reversed(history):
@@ -94,7 +102,7 @@ def handle_query(req: QueryRequest):
         reply = "I couldn't determine which stock you're referring to."
         save_message(user_id, "assistant", reply)
         return {"response": reply}
-
+    print(f"Identified ticker: {ticker}")
     # 获取真实市场数据
     stock = get_stock_data(ticker)
     news = get_news(ticker)
